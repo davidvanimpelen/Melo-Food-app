@@ -1,6 +1,8 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
+  const APP_VERSION = '2.1';
+  const MODELS = ['gemini-3.5-flash-lite','gemini-3.8-flash'];
   const ic = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
   const num = (v, max=20000) => Math.min(max, Math.max(0, Math.round(Number(v) || 0)));
@@ -19,6 +21,7 @@
   const state = {
     date:todayKey(), view:'today', goal:num(safeGet('melo-goal')||1400,8000), meals:[],
     apiKey:safeGet('melo-key')||safeSessionGet('melo-session-key')||'',
+    model:MODELS.includes(safeGet('melo-model'))?safeGet('melo-model'):MODELS[0],
     rememberKey:!!safeGet('melo-key'),
     draft:null, modal:null, busy:false, coachBusy:false,
     editorOpen:false, message:'', abort:null,
@@ -95,8 +98,21 @@
   function renderSettings(){
     return `<div class="eyebrow">PERSONALIZE MELO</div><h1 class="page-title">Make it yours</h1><p class="subtitle">A few preferences, then you're ready to snap.</p>
       <section class="settings-card"><h2 class="settings-title">Your daily target</h2><label class="field-label" for="goalInput">Calories per day</label><input id="goalInput" class="field" type="number" min="500" max="8000" step="50" inputmode="numeric" value="${state.goal}"/><p class="field-hint">Starts at 1,400 kcal. This is a user-selected goal, not a personalized recommendation.</p></section>
-      <section class="settings-card"><h2 class="settings-title">${ic('sparkles')} AI meal analysis</h2><p class="field-hint">For this GitHub Pages test version, Melo connects directly to Gemini using a key entered here. Never place your API key in GitHub files.</p><label class="field-label" for="apiInput">Gemini API key</label><input id="apiInput" type="password" class="field" placeholder="Paste your Gemini API key" autocomplete="off" spellcheck="false" value="${esc(state.apiKey)}"/><label style="display:flex;align-items:center;gap:8px;font-size:12px;color:#6b816e;margin-top:12px"><input type="checkbox" id="rememberKey" ${state.rememberKey?'checked':''} style="accent-color:#305c40;width:18px;height:18px"/> Remember the key on this device (less secure)</label><p class="field-hint">Get a key at <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:#3f7849">Google AI Studio</a>. API usage may have quotas or charges. This is a personal prototype: direct browser calls and keys saved in browser storage are not secure for production.</p><button class="btn btn-main btn-block" style="margin-top:17px" data-action="save-settings">${ic('check')} Save settings</button></section>
+      <section class="settings-card"><h2 class="settings-title">${ic('sparkles')} AI meal analysis</h2><p class="field-hint">Paste your key below. Test the connection before trying a food photo. Never upload the key to GitHub.</p>
+      <label class="field-label" for="apiInput">Gemini API key</label>
+      <input id="apiInput" type="password" class="field key-input" placeholder="Paste your AI Studio key" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done" value="${esc(state.apiKey)}" aria-describedby="keyHelp" />
+      <div class="key-actions"><button type="button" class="btn btn-soft" data-action="paste-key">${ic('download')} Paste key</button><button type="button" class="btn btn-soft" data-action="toggle-key" aria-pressed="false">${ic('edit')} Show key</button></div>
+      <p class="field-hint" id="keyHelp">Copy the key from AI Studio, then tap <b>Paste key</b>. If iPhone asks to allow pasting, tap Allow. You can also tap/hold inside the box and choose Paste. Do not type the key manually.</p>
+      <label class="field-label" for="modelInput">AI model</label>
+      <select id="modelInput" class="field"><option value="gemini-3.5-flash-lite" ${state.model===MODELS[0]?'selected':''}>Gemini 3.5 Flash-Lite · default</option><option value="gemini-3.8-flash" ${state.model===MODELS[1]?'selected':''}>Gemini 3.8 Flash · alternative</option></select>
+      <label style="display:flex;align-items:center;gap:8px;font-size:12px;color:#6b816e;margin-top:12px"><input type="checkbox" id="rememberKey" ${state.rememberKey?'checked':''} style="accent-color:#305c40;width:18px;height:18px"/> Remember the key on this device (less secure)</label>
+      <div class="key-actions"><button type="button" class="btn btn-soft btn-block" data-action="test-key">${ic('sparkles')} Test AI connection</button></div>
+      <div id="keyTestResult" class="connection-status" role="status" aria-live="polite">No test yet. This checks both the key and selected AI model.</div>
+      <p class="field-hint">Need a key? <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:#3f7849">Open Google AI Studio</a>. A valid key can still fail if the project is restricted, has no quota, or needs billing. The connection test will show the problem.</p>
+      <button class="btn btn-main btn-block" style="margin-top:17px" data-action="save-settings">${ic('check')} Save settings</button>
+      <p class="field-hint">Privacy: this GitHub Pages prototype sends requests directly from the phone to Google. A key saved on the device is not production-grade security. API usage may cost money.</p></section>
       <section class="settings-card"><h2 class="settings-title">Your data</h2><p class="field-hint">Meals and small photos are saved on this device, not synced to an account. Export a backup before changing phones or clearing browser data.</p><div class="btn-row"><button class="btn btn-soft" data-action="export">${ic('download')} Export backup</button><button class="btn btn-soft" data-action="import">${ic('upload')} Import</button></div><div class="divider"></div><button class="btn btn-danger btn-block" data-action="clear-data">${ic('trash')} Delete all logged meals</button></section>
+      <p class="field-hint" style="text-align:center">Melo v${APP_VERSION} · paste + AI diagnostics</p>
       <p class="settings-notice">${ic('lock')} <b>Privacy:</b> AI analysis sends your photo and description to Google's Gemini API. Saved meal logs normally remain in this browser. Installed web apps may have separate storage from Safari; start logging in the installed app.</p>`;
   }
   function newDraft(opts={}){state.draft={id:null,date:state.date,createdAt:new Date().toISOString(),image:'',description:'',result:null,source:'ai',chat:[],...opts};state.editorOpen=false;state.message='';state.modal='compose';renderModal();}
@@ -155,19 +171,63 @@
     low=Math.min(low,calories);high=Math.max(high,calories);
     return {name:String(obj.name||'Meal').slice(0,90),calories,protein:num(obj.protein,1000),carbs:num(obj.carbs,1000),fat:num(obj.fat,1000),fiber:num(obj.fiber,300),low,high,confidence:['low','medium','high'].includes(obj.confidence)?obj.confidence:'low',tip:String(obj.tip||'A portion estimate is only a starting point.').slice(0,350),explanation:String(obj.explanation||'Based on visible ingredients and supplied details.').slice(0,400),ingredients:Array.isArray(obj.ingredients)?obj.ingredients.slice(0,20).map(i=>({name:String(i.name||'Ingredient').slice(0,90),portion:String(i.portion||'estimated portion').slice(0,90),calories:num(i.calories,12000)})):[]};
   }
+  function normalizeKey(value){return String(value||'').replace(/\s+/g,'').trim();}
+  function apiError(status,json,model){
+    const code=json?.error?.status||'';
+    const msg=String(json?.error?.message||json?.message||'').slice(0,320);
+    if(status===400){
+      if(/api.?key|invalid.*key/i.test(msg))return new Error('Invalid API key (400). Copy the full key again from Google AI Studio.');
+      return new Error('Gemini rejected the request (400). '+msg);
+    }
+    if(status===401)return new Error('API key was not accepted (401). Copy it again directly from Google AI Studio.');
+    if(status===403)return new Error('Access denied (403). Your Google AI project/key may be restricted or lack API/billing access. Check its status in AI Studio. '+(msg?'Details: '+msg:''));
+    if(status===404)return new Error(`Model not available (404): ${model}. In Settings, try Gemini 3.8 Flash and test again.`);
+    if(status===429)return new Error('Gemini quota/rate limit reached (429). Check AI Studio → Rate limits or Billing. '+(msg?'Details: '+msg:''));
+    if(status===503||status===500)return new Error(`Gemini service temporarily unavailable (${status}). Retry later.`);
+    return new Error(`Gemini error ${status}${code?' ('+code+')':''}: ${msg||'No details returned.'}`);
+  }
+  async function callGemini(payload,key,model,signal){
+    let response;
+    try{response=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,{
+      method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':key},body:JSON.stringify(payload),signal});}
+    catch(e){if(e?.name==='AbortError')throw e;
+      throw new Error('Network/browser connection failed. Check internet access and try Safari; a blocker, VPN or browser restriction may be blocking Gemini.');}
+    let json;try{json=await response.json();}catch{throw new Error(`Gemini returned an unreadable response (HTTP ${response.status}).`);}
+    if(!response.ok)throw apiError(response.status,json,model);
+    return json;
+  }
   async function geminiRequest(prompt, imageData='', signal){
     const parts=[{text:prompt}];if(imageData?.startsWith('data:image/')){const [prefix,base64]=imageData.split(',');parts.push({inline_data:{mime_type:prefix.match(/data:(.*?);/)?.[1]||'image/jpeg',data:base64}});}
     const payload={contents:[{role:'user',parts}],generationConfig:{temperature:0.2,responseMimeType:'application/json',maxOutputTokens:2200}};
-    if(!state.apiKey) throw new Error('Open Settings and enter a Gemini API key to use AI food analysis.');
-    const response=await fetch('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':state.apiKey},body:JSON.stringify(payload),signal});
-    let json;try{json=await response.json();}catch{throw new Error('AI is not configured. Open Settings and add a Gemini API key for this prototype.');}
-    if(!response.ok){let detail=json.error?.message||json.message||`Request failed (${response.status})`;
-      if(response.status===401||response.status===403)detail='Access denied. Check your Gemini API key and its permissions.';
-      if(response.status===429)detail='AI rate limit or quota reached. Please try again later or check your Gemini quota.';
-      if(response.status===503)detail='Gemini is temporarily unavailable. Try again later.';
-      throw new Error(detail.slice(0,280));
-    }
+    if(!state.apiKey) throw new Error('Open Settings, paste a Gemini key and tap Save settings. Use Test AI connection first.');
+    const json=await callGemini(payload,state.apiKey,state.model,signal);
     return parseAIResult(json);
+  }
+  function showKeyTest(message,success=false){const el=$('keyTestResult');if(!el)return;el.textContent=message;el.classList.toggle('is-success',success);el.classList.toggle('is-error',!success);}
+  async function pasteKey(){
+    const input=$('apiInput');if(!input)return;
+    try{
+      if(!navigator.clipboard?.readText)throw new Error('Clipboard button not supported on this device.');
+      const copied=normalizeKey(await navigator.clipboard.readText());
+      if(!copied){showKeyTest('Your clipboard is empty. Copy the Gemini key in AI Studio first.');return;}
+      if(copied.length<20||copied.length>300){showKeyTest('Clipboard does not look like a Gemini API key. Please copy the key itself, not the surrounding text.');return;}
+      input.value=copied;showKeyTest('Key pasted successfully. Now tap Test AI connection.',true);toast('Key pasted ✓');
+    }catch{input.type='text';input.focus();showKeyTest('Automatic clipboard access was blocked. Tap and hold inside the key field → Paste. Show-key mode is on so iPhone permits normal text editing.');}
+  }
+  function toggleKey(){const input=$('apiInput');if(!input)return;input.type=input.type==='password'?'text':'password';const button=document.querySelector('[data-action="toggle-key"]');if(button){button.textContent=input.type==='text'?'Hide key':'Show key';button.setAttribute('aria-pressed',String(input.type==='text'));}}
+  async function testKey(){
+    const input=$('apiInput');const btn=document.querySelector('[data-action="test-key"]');const key=normalizeKey(input?.value),model=$('modelInput')?.value||MODELS[0];
+    if(!key){showKeyTest('No key entered. Copy your key from Google AI Studio, then tap Paste key.');return;}
+    if(!MODELS.includes(model)){showKeyTest('Select one of the listed Gemini models.');return;}
+    if(btn){btn.disabled=true;btn.textContent='Testing connection…';}
+    showKeyTest('Connecting to Google Gemini…');
+    try{
+      const payload={contents:[{role:'user',parts:[{text:'Reply with the single word OK.'}]}],generationConfig:{maxOutputTokens:100}};
+      const result=await callGemini(payload,key,model);
+      if(!result?.candidates?.length){showKeyTest('Google accepted the request but returned no usable AI result. Try the alternative model.');return;}
+      showKeyTest(`Connected! Your key works with ${model}. Tap Save settings, then try a photo.`,true);
+    }catch(e){showKeyTest(e.message||'Connection failed.');}
+    finally{if(btn){btn.disabled=false;btn.innerHTML=`${ic('sparkles')} Test AI connection`;}}
   }
   async function analyze(correction=''){
     if(state.busy)return;const d=state.draft;if(!d)return;
@@ -207,7 +267,7 @@
   function sample(){newDraft({source:'sample',description:'Example only: grilled chicken, rice, vegetables and yogurt sauce.',result:{name:'Chicken, rice & vegetables',calories:550,protein:41,carbs:54,fat:19,fiber:6,low:450,high:670,confidence:'medium',tip:'The vegetables add fiber and color. The yogurt-based sauce can be lighter than creamy mayonnaise.',explanation:'Illustrative sample numbers only; this is not based on a real photograph.',ingredients:[{name:'Grilled chicken',portion:'about 140 g',calories:230},{name:'Cooked rice',portion:'about 160 g',calories:205},{name:'Mixed vegetables',portion:'1 serving',calories:55},{name:'Yogurt sauce',portion:'2 tbsp',calories:60}]}});state.modal='meal';renderModal();}
   function openMeal(id){const meal=state.meals.find(m=>m.id===id);if(!meal)return;newDraft(structuredClone(meal));state.modal='meal';renderModal();}
   function saveSettings(){const g=Number($('goalInput')?.value);if(!Number.isFinite(g)||g<500||g>8000){toast('Choose a calorie goal between 500 and 8,000.');return;}state.goal=Math.round(g);safeSet('melo-goal',String(state.goal));
-    state.apiKey=$('apiInput').value.trim();state.rememberKey=$('rememberKey').checked;
+    state.apiKey=normalizeKey($('apiInput').value);state.rememberKey=$('rememberKey').checked;state.model=MODELS.includes($('modelInput').value)?$('modelInput').value:MODELS[0];safeSet('melo-model',state.model);
     if(state.rememberKey&&state.apiKey){safeSet('melo-key',state.apiKey);safeSessionDelete('melo-session-key');}
     else {try{localStorage.removeItem('melo-key');}catch{};safeSessionSet('melo-session-key',state.apiKey);}
     toast('Settings saved.');setView('today');
@@ -246,6 +306,9 @@
     else if(action==='history-day'){state.date=el.dataset.day;setView('today');}
     else if(action==='settings')setView('settings');
     else if(action==='save-settings')saveSettings();
+    else if(action==='paste-key')await pasteKey();
+    else if(action==='toggle-key')toggleKey();
+    else if(action==='test-key')await testKey();
     else if(action==='coach')await dailyAI();
     else if(action==='sample')sample();
     else if(action==='export')exportData();
@@ -257,5 +320,5 @@
   $('galleryInput').addEventListener('change',async e=>{await handlePhoto(e.target.files?.[0]);e.target.value='';});
   $('importInput').addEventListener('change',async e=>await importData(e.target.files?.[0]));
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.modal&&!state.busy)closeModal();if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&e.target.id==='correctionInput'){e.preventDefault();document.querySelector('[data-action="send-correction"]')?.click();}});
-  (async()=>{try{state.meals=await stored('all')||[];}catch(e){toast('Could not load saved meals; check browser storage settings.');}render();if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});})();
+  (async()=>{try{state.meals=await stored('all')||[];}catch(e){toast('Could not load saved meals; check browser storage settings.');}render();if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js?v=2.1').catch(()=>{});})();
 })();
