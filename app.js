@@ -1,7 +1,7 @@
 'use strict';
 (() => {
   const $ = id => document.getElementById(id);
-  const APP_VERSION = '3.0';
+  const APP_VERSION = '3.1';
   const MODELS = ['gemini-3.5-flash-lite','gemini-3.8-flash'];
   const ic = name => `<svg class="icon" aria-hidden="true"><use href="#i-${name}"/></svg>`;
   const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -18,7 +18,94 @@
   const timeStr = iso => new Date(iso).toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'});
   const makeId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(36).slice(2)}`);
   const DEFAULT_MACROS={protein:90,carbs:140,fat:50,fiber:25};
-  function readMacroGoals(){try{const stored=JSON.parse(safeGet('melo-macro-goals')||'null');if(!stored)return {...DEFAULT_MACROS};return Object.fromEntries(Object.keys(DEFAULT_MACROS).map(k=>[k,num(stored[k]??DEFAULT_MACROS[k],1000)||DEFAULT_MACROS[k]]));}catch{return {...DEFAULT_MACROS};}}
+  const CALORIES_PER_GRAM={protein:4,carbs:4,fat:9};
+  const LINKED_GOALS_KEY='melo-linked-goals-v31';
+  const roundGram=value=>Math.round((value+Number.EPSILON)*10)/10;
+  const fmtGram=value=>String(Math.round(Number(value)*10)/10);
+  function parsedGram(value,fallback){
+    const n=Number(value);
+    return value!==null&&value!==undefined&&value!==''&&Number.isFinite(n)&&n>=0&&n<=1000?roundGram(n):fallback;
+  }
+  function readMacroGoals(){try{
+    const stored=JSON.parse(safeGet('melo-macro-goals')||'null');
+    if(!stored||typeof stored!=='object')return {...DEFAULT_MACROS};
+    return Object.fromEntries(Object.keys(DEFAULT_MACROS).map(k=>[k,parsedGram(stored[k],DEFAULT_MACROS[k])]));
+  }catch{return {...DEFAULT_MACROS};}}
+  function caloriesFromMacros(macros){return (Number(macros.protein)||0)*4+(Number(macros.carbs)||0)*4+(Number(macros.fat)||0)*9;}
+  // 0.1 g precision keeps the kcal total within about 0.5 kcal of its displayed integer.
+  // Protein + carbs retain their relative share, fat takes the small rounding difference.
+  function scaleMacrosToCalories(target,macros){
+    const previous=caloriesFromMacros(macros);
+    const base=previous>0?macros:{...DEFAULT_MACROS};
+    const factor=target/caloriesFromMacros(base);
+    const p0=Math.max(0,Math.min(1000,roundGram(base.protein*factor)));
+    const c0=Math.max(0,Math.min(1000,roundGram(base.carbs*factor)));
+    const candidates=[];
+    for(let pi=-3;pi<=3;pi++)for(let ci=-3;ci<=3;ci++){
+      const protein=roundGram(p0+pi/10), carbs=roundGram(c0+ci/10);
+      if(protein<0||carbs<0||protein>1000||carbs>1000)continue;
+      const fat=roundGram((target-protein*4-carbs*4)/9);
+      if(fat<0||fat>1000)continue;
+      const total=caloriesFromMacros({protein,carbs,fat});
+      if(Math.round(total)===target) candidates.push({protein,carbs,fat,score:Math.abs(total-target)*10+Math.abs(pi)+Math.abs(ci)});
+    }
+    if(candidates.length){candidates.sort((a,b)=>a.score-b.score);const {protein,carbs,fat}=candidates[0];return {...macros,protein,carbs,fat};}
+    // Unusual cases (e.g. all three initial macros zero): produce the closest sensible approximation.
+    return {...macros,protein:p0,carbs:c0,fat:Math.max(0,roundGram((target-p0*4-c0*4)/9))};
+  }
+  function reconcileStoredGoals(){
+    // One-time migration: preserve the old selected calorie goal and rebalance macros.
+    // Old releases stored macros and calories independently (default 1,370 versus 1,400).
+    if(safeGet(LINKED_GOALS_KEY)==='1')return;
+    const target=state.goal>=500&&state.goal<=8000?state.goal:1400;
+    const original=state.macroGoals;
+    const difference=target-caloriesFromMacros(original);
+    // For small differences change fat alone, preserving previously selected protein/carbs.
+    const fatOnly=roundGram((target-original.protein*4-original.carbs*4)/9);
+    let next=(Math.abs(difference)<=Math.max(60,target*.10)&&fatOnly>=0&&fatOnly<=1000)
+      ?{...original,fat:fatOnly}:scaleMacrosToCalories(target,original);
+    if(Math.round(caloriesFromMacros(next))!==target)next=scaleMacrosToCalories(target,original);
+    state.goal=target;state.macroGoals=next;
+    safeSet('melo-goal',String(target));
+    safeSet('melo-macro-goals',JSON.stringify(next));
+    safeSet(LINKED_GOALS_KEY,'1');
+  }
+  function getSettingsMacros(){
+    const obj={};for(const k of Object.keys(DEFAULT_MACROS)){
+      const el=$(`goal-${k}`); const raw=el?.value?.trim(); const v=Number(raw);
+      if(!raw||!Number.isFinite(v)||v<0||v>1000||Math.abs(v-roundGram(v))>1e-6)return null;
+      obj[k]=roundGram(v);
+    }
+    return obj;
+  }
+  function updateLinkedSettings(source){
+    const calorieInput=$('goalInput');if(!calorieInput)return;
+    const status=$('linkedEnergyStatus'), detail=$('linkedEnergyMath'), save=$('saveSettingsButton');
+    let macros=getSettingsMacros();let calories=Number(calorieInput.value);
+    let message='';let valid=false;
+    if(!macros)message='Enter each macro between 0 and 1,000 g (up to 1 decimal place).';
+    else if(source==='calories'){
+      if(!calorieInput.value.trim()||!Number.isInteger(calories)||calories<500||calories>8000)message='Enter a daily calorie goal between 500 and 8,000 kcal.';
+      else{
+        macros=scaleMacrosToCalories(calories,macros);
+        for(const k of ['protein','carbs','fat'])$(`goal-${k}`).value=fmtGram(macros[k]);
+        valid=Math.round(caloriesFromMacros(macros))===calories;
+      }
+    }else{
+      const exact=caloriesFromMacros(macros);
+      calories=Math.round(exact);
+      if(calories<500||calories>8000)message='These macros add up to '+calories.toLocaleString('en-GB')+' kcal. Choose a total between 500 and 8,000 kcal.';
+      else {calorieInput.value=String(calories);valid=true;}
+    }
+    if(macros){
+      const exact=caloriesFromMacros(macros);
+      detail.textContent=`${fmtGram(macros.protein)} × 4 + ${fmtGram(macros.carbs)} × 4 + ${fmtGram(macros.fat)} × 9 = ${exact.toFixed(1)} kcal ≈ ${Math.round(exact).toLocaleString('en-GB')} kcal`;
+    }else detail.textContent='Protein × 4 + carbs × 4 + fat × 9 = calories';
+    status.textContent=valid?'✓ Linked — calorie and macro targets match.':(message||'Please correct the targets before saving.');
+    status.classList.toggle('is-error',!valid);
+    if(save)save.disabled=!valid;
+    return valid;
+  }
 
   let toastTimer;
   const state = {
@@ -29,6 +116,7 @@
     draft:null, modal:null, busy:false, coachBusy:false, ideasBusy:false, voice:null, recorder:null, recording:false, recordingStream:null, voiceStart:0,
     editorOpen:false, message:'', abort:null,
   };
+  reconcileStoredGoals();
   const dbPromise = new Promise(resolve => {
     if (!window.indexedDB) { resolve(null); return; }
     let r;
@@ -83,6 +171,7 @@
     $('mainContent').innerHTML=state.view==='history'?renderHistory():state.view==='settings'?renderSettings():renderToday();
     document.querySelectorAll('.nav-item[data-view]').forEach(n=>n.classList.toggle('active',n.dataset.view===state.view));
     $('openSettings').setAttribute('aria-pressed',String(state.view==='settings'));
+    if(state.view==='settings')updateLinkedSettings('initial');
     renderModal();
   }
   function renderToday(){
@@ -91,7 +180,7 @@
     const tip=getCoach(meals);const fallback=localTip(meals);
     const balance=s.calories>state.goal ? `${(s.calories-state.goal).toLocaleString('en-GB')} kcal above your chosen goal · estimates vary` : `${(state.goal-s.calories).toLocaleString('en-GB')} kcal to your chosen goal`;
     return `<section class="heading-row"><div><div class="eyebrow">YOUR GENTLE FOOD JOURNAL</div><h1 class="page-title">${today?'Hello, sunshine ☀️':'Your food diary'}</h1><p class="subtitle">${today?'Make it simple, one meal at a time.':'A look back at what you logged.'}</p></div><div><div class="date-picker"><button data-action="prev-day" aria-label="Previous day">${ic('back')}</button><button data-action="next-day" aria-label="Next day" ${today?'disabled':''}>${ic('next')}</button></div><div class="date-small">${esc(dateLong(state.date))}</div></div></section>
-    <section class="goal-card"><div class="goal-top"><span>${today?'Today’s energy':'Energy logged'}</span><button class="mini-button" data-action="settings">Goal ${state.goal.toLocaleString('en-GB')} ${ic('edit')}</button></div><div class="calorie-row"><div><div class="calorie-value">${s.calories.toLocaleString('en-GB')}<span class="calorie-unit">kcal</span></div><div class="calorie-sub">${esc(balance)}</div></div><div class="ring" style="--progress:${pct}%"><div class="ring-inside"><div><strong>${Math.round(s.calories/state.goal*100)}%</strong><span>of daily goal</span></div></div></div></div><div class="macro-grid">${[['Protein',s.protein,'protein'],['Carbs',s.carbs,'carbs'],['Fat',s.fat,'fat']].map(([name,value,color])=>`<div class="macro-stat"><div class="macro-name">${name}</div><span class="macro-quantity">${value}<small> / ${state.macroGoals[color]} g</small></span><div class="progress-track" role="progressbar" aria-label="${name} target" aria-valuenow="${value}" aria-valuemin="0" aria-valuemax="${state.macroGoals[color]}"><span class="progress-fill progress-${color}" style="width:${macroProgress(color,value)}%"></span></div></div>`).join('')}</div><div class="fiber-info">Fiber: <b>${s.fiber} / ${state.macroGoals.fiber} g</b> <span>· Your macro targets are editable in Settings</span></div></section>
+    <section class="goal-card"><div class="goal-top"><span>${today?'Today’s energy':'Energy logged'}</span><button class="mini-button" data-action="settings">Goal ${state.goal.toLocaleString('en-GB')} ${ic('edit')}</button></div><div class="calorie-row"><div><div class="calorie-value">${s.calories.toLocaleString('en-GB')}<span class="calorie-unit">kcal</span></div><div class="calorie-sub">${esc(balance)}</div></div><div class="ring" style="--progress:${pct}%"><div class="ring-inside"><div><strong>${Math.round(s.calories/state.goal*100)}%</strong><span>of daily goal</span></div></div></div></div><div class="macro-grid">${[['Protein',s.protein,'protein'],['Carbs',s.carbs,'carbs'],['Fat',s.fat,'fat']].map(([name,value,color])=>`<div class="macro-stat"><div class="macro-name">${name}</div><span class="macro-quantity">${value}<small> / ${state.macroGoals[color]} g</small></span><div class="progress-track" role="progressbar" aria-label="${name} target" aria-valuenow="${value}" aria-valuemin="0" aria-valuemax="${state.macroGoals[color]}"><span class="progress-fill progress-${color}" style="width:${macroProgress(color,value)}%"></span></div></div>`).join('')}</div><div class="fiber-info">Fiber: <b>${s.fiber} / ${state.macroGoals.fiber} g</b> <span>· Your macros and calories are linked in Settings</span></div></section>
     <section class="snap-panel"><button class="snap-button" data-action="new"><span class="snap-icon">${ic('camera')}</span> Snap your meal <span aria-hidden="true">↗</span></button><div class="snap-footer"><span>Photo + a few words. Done.</span><button data-action="new-text" class="text-action">No photo?</button></div></section>
     <section class="insight-card"><span class="insight-icon">${ic('sparkles')}</span><div><div class="insight-title">${esc(tip?'Melo’s daily reflection':fallback.head)}</div><div class="insight-body">${esc(tip?`${tip.positive} ${tip.suggestion}`:fallback.body)}</div>${meals.length?`<button data-action="coach" class="insight-ai" ${state.coachBusy?'disabled':''}>${state.coachBusy?'Thinking…':'✨ Get AI daily feedback'}</button>`:''}</div></section>
     ${renderIdeas(meals)}
@@ -113,9 +202,13 @@
   }
   function renderSettings(){
     return `<div class="eyebrow">PERSONALIZE MELO</div><h1 class="page-title">Make it yours</h1><p class="subtitle">A few preferences, then you're ready to snap.</p>
-      <section class="settings-card"><h2 class="settings-title">Your daily target</h2><label class="field-label" for="goalInput">Calories per day</label><input id="goalInput" class="field" type="number" min="500" max="8000" step="50" inputmode="numeric" value="${state.goal}"/><p class="field-hint">Starts at 1,400 kcal. This is a user-selected goal, not a personalized recommendation.</p></section>
-      <section class="settings-card"><h2 class="settings-title">Your daily macro targets</h2><p class="field-hint">Enter targets in grams. These are editable starting examples, not personalized nutrition advice.</p><div class="macro-settings-grid">
-      ${[['protein','Protein'],['carbs','Carbs'],['fat','Fat'],['fiber','Fiber']].map(([key,label])=>`<label class="field-label" for="goal-${key}">${label} (g)<input id="goal-${key}" class="field" type="number" min="1" max="1000" step="1" inputmode="numeric" value="${state.macroGoals[key]}"/></label>`).join('')}</div></section>
+      <section class="settings-card"><h2 class="settings-title">Daily energy & macros <span class="linked-pill">Linked</span></h2>
+      <p class="field-hint">Change your calorie target to scale protein, carbs and fat together. Change any macro to recalculate calories automatically.</p>
+      <label class="field-label" for="goalInput">Calories per day</label><input id="goalInput" class="field" type="number" min="500" max="8000" step="1" inputmode="numeric" value="${state.goal}"/>
+      <div class="macro-settings-grid">
+      ${[['protein','Protein'],['carbs','Carbs'],['fat','Fat'],['fiber','Fiber']].map(([key,label])=>`<label class="field-label" for="goal-${key}">${label} (g)<input id="goal-${key}" class="field" type="number" min="0" max="1000" step="0.1" inputmode="decimal" value="${fmtGram(state.macroGoals[key])}"/></label>`).join('')}</div>
+      <div class="linked-calculation"><div class="linked-calc-title">How your energy target is calculated</div><div class="linked-calc-formula" id="linkedEnergyMath" aria-live="polite">${fmtGram(state.macroGoals.protein)} × 4 + ${fmtGram(state.macroGoals.carbs)} × 4 + ${fmtGram(state.macroGoals.fat)} × 9 ≈ ${state.goal} kcal</div><div class="linked-calc-status" id="linkedEnergyStatus" role="status">✓ Linked — calorie and macro targets match.</div></div>
+      <p class="field-hint">Fiber is a separate goal and isn't added again: it overlaps with carbohydrate. This 4/4/9 calculation is a planning approximation; actual food calories can differ. These targets are user-selected, not personalized medical advice.</p></section>
       <section class="settings-card"><h2 class="settings-title">Your food goals & preferences</h2><p class="field-hint">Tell Melo what matters to you: satisfying meals, more protein, less dairy, quick cooking, allergies, budget, anything you like. Meal ideas and AI feedback will use this.</p><label class="field-label" for="foodGoalInput">My goal (optional)</label><textarea class="field textarea" id="foodGoalInput" maxlength="900" rows="4" placeholder="e.g. I want filling, high-fiber meals with plenty of protein; soy milk instead of dairy; easy dinners.">${esc(state.goalDescription)}</textarea><p class="field-hint">Your goal is saved on this device. It is sent to Gemini when you request meal suggestions or AI daily feedback.</p></section>
       <section class="settings-card"><h2 class="settings-title">${ic('sparkles')} AI meal analysis</h2><p class="field-hint">Paste your key below. Test the connection before trying a food photo. Never upload the key to GitHub.</p>
       <label class="field-label" for="apiInput">Gemini API key</label>
@@ -128,10 +221,10 @@
       <div class="key-actions"><button type="button" class="btn btn-soft btn-block" data-action="test-key">${ic('sparkles')} Test AI connection</button></div>
       <div id="keyTestResult" class="connection-status" role="status" aria-live="polite">No test yet. This checks both the key and selected AI model.</div>
       <p class="field-hint">Need a key? <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:#3f7849">Open Google AI Studio</a>. A valid key can still fail if the project is restricted, has no quota, or needs billing. The connection test will show the problem.</p>
-      <button class="btn btn-main btn-block" style="margin-top:17px" data-action="save-settings">${ic('check')} Save settings</button>
+      <button id="saveSettingsButton" class="btn btn-main btn-block" style="margin-top:17px" data-action="save-settings">${ic('check')} Save settings</button>
       <p class="field-hint">Privacy: this GitHub Pages prototype sends requests directly from the phone to Google. A key saved on the device is not production-grade security. API usage may cost money.</p></section>
       <section class="settings-card"><h2 class="settings-title">Your data</h2><p class="field-hint">Meals and small photos are saved on this device, not synced to an account. Export a backup before changing phones or clearing browser data.</p><div class="btn-row"><button class="btn btn-soft" data-action="export">${ic('download')} Export backup</button><button class="btn btn-soft" data-action="import">${ic('upload')} Import</button></div><div class="divider"></div><button class="btn btn-danger btn-block" data-action="clear-data">${ic('trash')} Delete all logged meals</button></section>
-      <p class="field-hint" style="text-align:center">Melo v${APP_VERSION} · macro goals + ideas + voice</p>
+      <p class="field-hint" style="text-align:center">Melo v${APP_VERSION} · linked calorie + macro goals</p>
       <p class="settings-notice">${ic('lock')} <b>Privacy:</b> AI analysis sends your photo, description and any recorded voice clip to Google's Gemini API. Saved meal logs normally remain in this browser. Installed web apps may have separate storage from Safari; start logging in the installed app.</p>`;
   }
   function newDraft(opts={}){releaseVoice();state.draft={id:null,date:state.date,createdAt:new Date().toISOString(),image:'',description:'',result:null,source:'ai',chat:[],...opts};state.editorOpen=false;state.message='';state.modal='compose';renderModal();}
@@ -349,21 +442,31 @@
   }
   function sample(){newDraft({source:'sample',description:'Example only: grilled chicken, rice, vegetables and yogurt sauce.',result:{name:'Chicken, rice & vegetables',calories:550,protein:41,carbs:54,fat:19,fiber:6,low:450,high:670,confidence:'medium',tip:'The vegetables add fiber and color. The yogurt-based sauce can be lighter than creamy mayonnaise.',explanation:'Illustrative sample numbers only; this is not based on a real photograph.',ingredients:[{name:'Grilled chicken',portion:'about 140 g',calories:230},{name:'Cooked rice',portion:'about 160 g',calories:205},{name:'Mixed vegetables',portion:'1 serving',calories:55},{name:'Yogurt sauce',portion:'2 tbsp',calories:60}]}});state.modal='meal';renderModal();}
   function openMeal(id){const meal=state.meals.find(m=>m.id===id);if(!meal)return;newDraft(structuredClone(meal));state.modal='meal';renderModal();}
-  function saveSettings(){const g=Number($('goalInput')?.value);if(!Number.isFinite(g)||g<500||g>8000){toast('Choose a calorie goal between 500 and 8,000.');return;}
-    const macros={};for(const key of Object.keys(DEFAULT_MACROS)){const value=Number($(`goal-${key}`)?.value);if(!Number.isFinite(value)||value<1||value>1000){toast(`Enter a valid ${key} target (1–1,000 g).`);return;}macros[key]=Math.round(value);}
+  function saveSettings(){
+    if(!updateLinkedSettings('save')){toast('Make the calorie and macro targets valid before saving.');return;}
+    const macros=getSettingsMacros(), calculated=Math.round(caloriesFromMacros(macros));
+    const g=Number($('goalInput')?.value);
+    if(!Number.isInteger(g)||g!==calculated||g<500||g>8000){toast('Your calorie and macro targets must match.');return;}
     state.macroGoals=macros;safeSet('melo-macro-goals',JSON.stringify(macros));state.goalDescription=String($('foodGoalInput')?.value||'').trim().slice(0,900);safeSet('melo-food-goal',state.goalDescription);
-    state.goal=Math.round(g);safeSet('melo-goal',String(state.goal));
+    state.goal=g;safeSet('melo-goal',String(state.goal));
     state.apiKey=normalizeKey($('apiInput').value);state.rememberKey=$('rememberKey').checked;state.model=MODELS.includes($('modelInput').value)?$('modelInput').value:MODELS[0];safeSet('melo-model',state.model);
     if(state.rememberKey&&state.apiKey){safeSet('melo-key',state.apiKey);safeSessionDelete('melo-session-key');}
     else {try{localStorage.removeItem('melo-key');}catch{};safeSessionSet('melo-session-key',state.apiKey);}
     toast('Settings saved.');setView('today');
   }
-  function exportData(){const data={version:3,exportedAt:new Date().toISOString(),goal:state.goal,macroGoals:state.macroGoals,goalDescription:state.goalDescription,meals:state.meals};const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=`melo-backup-${todayKey()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);toast('Backup downloaded. Keep it private.');}
+  function exportData(){const data={version:4,exportedAt:new Date().toISOString(),goal:state.goal,macroGoals:state.macroGoals,goalDescription:state.goalDescription,meals:state.meals};const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=`melo-backup-${todayKey()}.json`;a.click();setTimeout(()=>URL.revokeObjectURL(url),2000);toast('Backup downloaded. Keep it private.');}
   async function importData(file){if(!file)return;try{const text=await file.text();if(text.length>30_000_000)throw new Error('Backup is too large.');const data=JSON.parse(text);if(!Array.isArray(data.meals))throw new Error('This is not a valid Melo backup.');if(!confirm(`Import ${data.meals.length} meals? Existing meals with matching IDs will be replaced.`))return;
     let count=0;for(const m of data.meals.slice(0,8000)){if(!m?.id||!/^\d{4}-\d{2}-\d{2}$/.test(m.date)||!m.result)continue;const cleaned={id:String(m.id).slice(0,120),date:m.date,createdAt:String(m.createdAt||new Date().toISOString()),updatedAt:String(m.updatedAt||new Date().toISOString()),image:typeof m.image==='string' && m.image.startsWith('data:image/')?m.image:'',description:String(m.description||'').slice(0,2000),result:normalizeResult(m.result),chat:Array.isArray(m.chat)?m.chat.slice(0,40).map(x=>({role:x.role==='user'?'user':'ai',text:String(x.text||'').slice(0,1000)})):[],source:m.source==='sample'?'sample':'ai'};await stored('put',cleaned);count++;}
     if(data.version>=3&&confirm('Also restore the calorie target, macro targets and food goal from this backup?')){
       if(Number.isFinite(Number(data.goal))&&Number(data.goal)>=500&&Number(data.goal)<=8000){state.goal=Math.round(Number(data.goal));safeSet('melo-goal',String(state.goal));}
-      if(data.macroGoals&&typeof data.macroGoals==='object'){state.macroGoals=Object.fromEntries(Object.keys(DEFAULT_MACROS).map(k=>[k,num(data.macroGoals[k],1000)||DEFAULT_MACROS[k]]));safeSet('melo-macro-goals',JSON.stringify(state.macroGoals));}
+      if(data.macroGoals&&typeof data.macroGoals==='object'){
+        const restored=Object.fromEntries(Object.keys(DEFAULT_MACROS).map(k=>[k,parsedGram(data.macroGoals[k],DEFAULT_MACROS[k])]));
+        state.macroGoals=scaleMacrosToCalories(state.goal,restored);
+        safeSet('melo-macro-goals',JSON.stringify(state.macroGoals));
+      }else{
+        state.macroGoals=scaleMacrosToCalories(state.goal,state.macroGoals);
+        safeSet('melo-macro-goals',JSON.stringify(state.macroGoals));
+      }
       state.goalDescription=String(data.goalDescription||'').slice(0,900);safeSet('melo-food-goal',state.goalDescription);
     }
     state.meals=await stored('all');toast(`Imported ${count} meals.`);render();}catch(e){toast(e.message||'Could not import that file.');}finally{$('importInput').value='';}}
@@ -410,10 +513,15 @@
     else if(action==='import')$('importInput').click();
     else if(action==='clear-data')await clearAll();
   });
-  document.addEventListener('input',e=>{if(e.target.id==='mealDescription'&&state.draft)state.draft.description=e.target.value;if(e.target.id==='correctionInput')state.message=e.target.value;});
+  document.addEventListener('input',e=>{
+    if(e.target.id==='mealDescription'&&state.draft)state.draft.description=e.target.value;
+    if(e.target.id==='correctionInput')state.message=e.target.value;
+    if(e.target.id==='goalInput')updateLinkedSettings('calories');
+    else if(/^goal-(protein|carbs|fat|fiber)$/.test(e.target.id))updateLinkedSettings('macros');
+  });
   $('captureInput').addEventListener('change',async e=>{await handlePhoto(e.target.files?.[0]);e.target.value='';});
   $('galleryInput').addEventListener('change',async e=>{await handlePhoto(e.target.files?.[0]);e.target.value='';});
   $('importInput').addEventListener('change',async e=>await importData(e.target.files?.[0]));
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&state.modal&&!state.busy)closeModal();if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)&&e.target.id==='correctionInput'){e.preventDefault();document.querySelector('[data-action="send-correction"]')?.click();}});
-  (async()=>{try{state.meals=await stored('all')||[];}catch(e){toast('Could not load saved meals; check browser storage settings.');}render();if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js?v=2.1').catch(()=>{});})();
+  (async()=>{try{state.meals=await stored('all')||[];}catch(e){toast('Could not load saved meals; check browser storage settings.');}render();if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js?v=3.1').catch(()=>{});})();
 })();
